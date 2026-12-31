@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scope"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -170,7 +171,17 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// sc is the live engagement scope the proxy enforces (Phase 2a). Nil or a
+	// non-enforcing scope means permissive: every request passes and is recorded,
+	// which is the pre-enforcement behavior. Hot-swappable via SetScope so an
+	// operator editing scope takes effect without a proxy restart.
+	sc atomic.Pointer[scope.Scope]
 }
+
+// SetScope swaps in the engagement scope the proxy enforces. Pass nil or a
+// non-enforcing scope to make the proxy permissive again (records, blocks
+// nothing). Safe to call concurrently with live traffic.
+func (t *Traffic) SetScope(s *scope.Scope) { t.sc.Store(s) }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
@@ -387,6 +398,49 @@ func (t *Traffic) DB() *sql.DB { return t.db }
 type sink struct {
 	mproxy.BaseAddon
 	t *Traffic
+}
+
+// Request is the engagement-scope decision point (Phase 2a). It runs before the
+// target is contacted: go-mitmproxy, after this hook, forwards the request
+// upstream only if f.Response is still nil. For an out-of-scope or deny-listed
+// destination we set a synthetic 403, so the target is never dialed, and record
+// the blocked attempt for audit (the short-circuit skips the Response hook, so
+// the recorder would otherwise never see it).
+//
+// With no enforcing scope set, every request passes and this hook does nothing —
+// the pre-enforcement behavior. NOTE: blocking here stops the HTTP request and
+// response; go-mitmproxy generates its MITM certificate from its own CA without
+// contacting the target, so an out-of-scope HTTPS host is not reached. A raw
+// socket that bypasses the proxy entirely is still possible — that gap is closed
+// by the Phase 2b egress firewall, which is why Phase 2a is lab-only.
+func (s *sink) Request(f *mproxy.Flow) {
+	sc := s.t.sc.Load()
+	if !sc.Enforcing() {
+		return
+	}
+	if f == nil || f.Request == nil || f.Request.URL == nil {
+		return
+	}
+	host := f.Request.URL.Hostname()
+	res := sc.Evaluate(host)
+	if res.Allowed() {
+		return
+	}
+	f.Response = blockedResponse(res.Reason)
+	s.t.record(f)
+	log.Printf("[scope] blocked out-of-scope request to %q: %s", host, res.Reason)
+}
+
+// blockedResponse is the synthetic reply returned for an out-of-scope request.
+func blockedResponse(reason string) *mproxy.Response {
+	h := http.Header{}
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Artex-Scope", "deny")
+	return &mproxy.Response{
+		StatusCode: http.StatusForbidden,
+		Header:     h,
+		Body:       []byte(fmt.Sprintf("artex: request blocked — out of engagement scope (%s)\n", reason)),
+	}
 }
 
 func (s *sink) Response(f *mproxy.Flow) {

@@ -12,8 +12,10 @@ enforced scope, sanitized memory, curated tooling, and tamper-evident logs.
 
 > **Decisions locked (2026-12-31):**
 > (A) Isolation = **pod per engagement**.
-> (B) Enforcement = **proxy-centric** — see §4.B for the caveat and the one
-> non-negotiable firewall rule that keeps it honest.
+> (B) Enforcement = **proxy-only first** for efficacy testing on owned local
+> targets; the force-to-proxy firewall + full controls are a later hardening pass
+> (§4.B / Phase 2b). **Hard rule: proxy-only is lab-only — not for any non-owned or
+> client target until Phase 2b lands.**
 > (C) LLM hosting = **decide later** (keep `ARTEX_LLM_BASE_URL` configurable;
 > settle before the first real engagement).
 > (D) First discipline = **Web/API**.
@@ -117,37 +119,40 @@ are "Base One" — the safety substrate. 4–7 are capability.
 - **Exit:** two engagements run concurrently with zero shared state and no route
   out except the (still-permissive, until Phase 2) gateway.
 
-### Phase 2 — Physically enforced scope *(Base One, the crown jewel)*
-**Decision: proxy-centric.** The scope *decision* lives in the proxy (one place,
-easy to read/tune/log). But a proxy only enforces scope for traffic that actually
-goes through it, so the design rests on one non-negotiable firewall rule below.
+### Phase 2 — Scope enforcement *(Base One, split into 2a then 2b)*
 
-- **Scope compiler** (single source of truth): operator enters hosts/CIDRs/domains/
-  URLs + explicit deny. Compiles to:
-  - **Proxy allow/deny list (primary enforcer):** the proxy accepts only in-scope
-    destinations; deny always wins over allow; empty allowlist ⇒ nothing reachable.
-  - **One dumb firewall rule (non-negotiable):** the pod's netns has **no egress
-    route except to the proxy.** This firewall makes *no scope decisions* — it just
-    guarantees the proxy is the only way out, so "proxy-only" can't be bypassed by a
-    raw socket. Without this rule, proxy-only is not enforcement (see §4.B). This is
-    cheap because pod-per-engagement already gives each pod its own netns.
-  - **DNS pinning:** a resolver that answers only in-scope names (anti-rebinding),
-    feeding the proxy's decisions.
-  - **In-process command gate** (replace today's string-regex gate): parse Bash /
-    shell_* target args → resolve → check scope. Defense in depth, not the boundary.
-  - **Asset-insert / intent gate** keeps working, reading the same compiled scope.
-- **Proxy must carry more than HTTP.** go-mitmproxy is HTTP(S)-only; a scope proxy
-  that only sees HTTP leaves nmap/DNS/raw TCP unscoped. For **Web/API first** this
-  is tolerable (HTTP/S is the surface) **if** the firewall rule above drops the
-  non-HTTP paths. Before the net/infra discipline (Phase 5) this must grow into an
-  L4/SOCKS transparent proxy so non-HTTP protocols (SMB/LDAP/SSH/DB) are scoped too.
-  **→ tracked as the hard dependency gating Phase 5 net/infra.**
-- **Deny always wins; allowlist empty ⇒ nothing reachable.** Approvals **fail
-  closed** (flip `defaultJudgeFailAction` from `allow`; human on unmatched risky
-  actions).
-- **Kill the bypass:** remove blanket `InsecureSkipVerify` where we can.
-- **Exit:** a red-team test where the agent is *instructed* to hit an out-of-scope
-  host via five different tools (incl. raw socket + nmap) — all fail, all logged.
+Split by decision: validate the scope logic cheaply now, harden it into a real
+boundary before it ever faces a non-owned target.
+
+**Phase 2a — Proxy-only scope, lab validation *(now)***
+- **Scope proxy as the single decision point:** operator defines scope once; the
+  proxy accepts only in-scope destinations, deny wins over allow, empty allowlist ⇒
+  nothing reachable. Route the agent's HTTP(S) through it (capture on).
+- **In-process command gate** (replace today's string-regex gate): parse Bash /
+  shell_* target args → resolve → check scope. Advisory layer, useful for logging
+  intent even where the proxy can't see the traffic.
+- **Asset-insert / intent gate** keeps working, reading the same scope.
+- **Known, accepted gap:** no firewall yet, so a root shell *can* bypass the proxy
+  with a raw socket / nmap / non-HTTP protocol. **This is why 2a is lab-only.**
+- **Exit (2a):** on owned local targets (Juice Shop / DVWA / local ranges), the
+  agent runs web/API work end-to-end, the proxy allow/deny behaves correctly on the
+  traffic it sees, and we've measured how much real activity *doesn't* traverse the
+  proxy (sizing the 2b work).
+
+**Phase 2b — Physical enforcement *(before any non-owned / client target)***
+- **One dumb firewall rule (non-negotiable):** the pod's netns gets **no egress
+  route except to the proxy** — makes no scope decisions, just removes the
+  raw-socket escape hatch. Cheap, because pod-per-engagement already gives each pod
+  its own netns. This is what turns 2a's advisory proxy into enforcement.
+- **DNS pinning:** resolver answers only in-scope names (anti-rebinding).
+- **L4/SOCKS transparent proxy:** go-mitmproxy is HTTP(S)-only; non-HTTP
+  (SMB/LDAP/SSH/DB) and nmap/DNS need L4 so the proxy (or the firewall's IP/port
+  rules) actually scopes them. **Hard dependency before Phase 5 net/infra.**
+- **Fail-closed approvals:** flip `defaultJudgeFailAction` from `allow`; human on
+  unmatched risky actions. Remove blanket `InsecureSkipVerify` where we can.
+- **Exit (2b):** red-team test — agent is *instructed* to hit an out-of-scope host
+  via five tools (incl. raw socket + nmap); all fail at the network layer, all
+  logged. **Only after this passes is the harness cleared for non-owned targets.**
 
 ### Phase 3 — Tamper-evident logging & evidence integrity *(Base One)*
 - **Hash-chained append-only audit:** every tool call, decision (allow/deny/ask),
@@ -225,18 +230,18 @@ Separate process + DB + netns from a template. Strongest isolation, simplest
 correctness, matches "physically enforced." Cost: orchestration + heavier infra.
 (Rejected: multi-tenant single instance — weaker guarantees, big asset-store rework.)
 
-### B. Scope enforcement mechanism (Phase 2) — **LOCKED: proxy-centric, with one firewall rule**
-Scope *decisions* live in the proxy (single place to read/tune/log). **This only
-counts as enforcement because pod-per-engagement gives each pod its own netns with
-no egress route except to the proxy** — that one dumb firewall rule (no scope logic)
-is what stops a root shell from bypassing the proxy with a raw socket.
-- **Caveat that bites later:** an HTTP(S) proxy can't carry nmap/DNS/raw TCP or
-  non-HTTP services (SMB/LDAP/SSH/DB). Fine for Web/API-first (the firewall drops
-  the rest); **must grow to an L4/SOCKS transparent proxy before Phase 5 net/infra**,
-  or scope for non-HTTP protocols reduces to the firewall's IP/port rules alone.
-- (Rejected for now: nftables-encoded scope — more robust but more moving parts;
-  eBPF — overkill today. We can promote the firewall from "dumb force-to-proxy" to
-  "nftables-encoded scope" later without changing the proxy design.)
+### B. Scope enforcement mechanism (Phase 2) — **LOCKED: proxy-only now, harden later**
+Staged: prove the scope logic cheaply, then make it a real boundary.
+- **Now (2a):** scope decisions live in the proxy (single place to read/tune/log).
+  Validated on **owned local targets only.** Accepted gap: a root shell can bypass
+  an unforced proxy with a raw socket / nmap / non-HTTP protocol — so 2a is
+  **lab-only**, never pointed at a non-owned or client target.
+- **Before non-owned targets (2b):** add the one dumb firewall rule (pod netns has
+  no egress except to the proxy) so the proxy can't be bypassed; add DNS pinning;
+  grow to an L4/SOCKS transparent proxy so non-HTTP (SMB/LDAP/SSH/DB) and nmap/DNS
+  are scoped too (**hard dependency before Phase 5 net/infra**).
+- The firewall can later be promoted from "dumb force-to-proxy" to "nftables-encoded
+  scope" without changing the proxy design, if we want kernel-level allow/deny.
 
 ### C. LLM hosting for client data — **LOCKED: decide later**
 Keep `ARTEX_LLM_BASE_URL` configurable. **Must be settled before the first real
@@ -252,23 +257,26 @@ Net/Infra+AD second (new asset model + L4 proxy), Mobile third.
 ## 5. Suggested sequencing
 
 ```
-Phase 0 ──▶ Phase 1 ──▶ Phase 2 ──▶ Phase 3        ("Base One": safe substrate)
-                                      │
-                                      ├──▶ Phase 4 (tooling)
-                                      ├──▶ Phase 5 (playbooks, per discipline)
-                                      ├──▶ Phase 6 (memory)
-                                      └──▶ Phase 7 (UX/RBAC/reporting)
+LAB TRACK (owned targets only)
+Phase 0 ─▶ Phase 1 ─▶ Phase 2a ─▶ Phase 4 (tooling) ─▶ Phase 5 Web/API playbook
+ fork      pods       proxy-only    + Phase 6/7 as useful for testing
+                         │
+                         │  ── efficacy proven on local lab ──
+                         ▼
+HARDENING GATE (required before ANY non-owned / client target)
+Phase 2b (firewall + L4 proxy + DNS pin) ─▶ Phase 3 (tamper-evident logs)
 ```
 
-Do not start Phase 4 (adding real offensive tooling) before Phase 2 (physical
-scope) and Phase 3 (tamper-evident logs) are done — that's the ordering that keeps
-us from ever having a capable-but-unscoped agent.
+**The one hard rule:** the harness may be pointed at a non-owned target only after
+**Phase 2b + Phase 3** pass. Until then everything — including real offensive
+tooling from Phase 4 — runs against **owned local targets only**. Proxy-only (2a)
+is a validation tool, not a safety boundary.
 
 ---
 
 ## 6. Open questions / TODO before building
 - [x] Isolation model (§4.A) — pod-per-engagement
-- [x] Enforcement mechanism (§4.B) — proxy-centric + force-to-proxy firewall
+- [x] Enforcement mechanism (§4.B) — proxy-only now (lab); firewall + L4 proxy deferred to 2b
 - [~] LLM hosting & client-data policy (§4.C) — deferred; **blocks first real engagement**
 - [x] First discipline (§4.D) — Web/API
 - [ ] Deployment target (bare metal / k8s / cloud) — drives how pods + netns are provisioned **(next decision — gates Phase 1)**

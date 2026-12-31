@@ -98,8 +98,12 @@ are "Base One" — the safety substrate. 4–7 are capability.
   network. Machinery + unit tests left in place for a future self-hosted pipeline.
 - [ ] Module path / repo / image registry (`github.com/Autumn-27/artex` today) —
   rename is high-churn (~392 files) and cosmetic; **decide whether it's worth it.**
-- [ ] Strip what we won't use (notification channels, i18n locales, demo/mock data,
-  ScopeSentry) — **needs a keep/delete decision; destructive.**
+- [ ] Strip what we won't use. **Decided:** English-only UI — drop the
+  Korean/Chinese/Spanish/Japanese message catalogs, the language switcher, and
+  the i18n key-parity guard. Keep notifications, ScopeSentry, and demo/mock data
+  for now. **Queued** to run with the web toolchain (no `node_modules` in the
+  cloud container, so a frontend strip can't be typechecked/tested here — this
+  rides along with the web "tests setup later").
 - [ ] **Do NOT translate the live agent prompts.** Upstream keeps the reasoning
   body in Chinese on purpose — behavior was benchmarked in that language and
   translating causes measured quality drift (README "Preserve performance"). Output
@@ -112,20 +116,34 @@ are "Base One" — the safety substrate. 4–7 are capability.
   keep/delete and module-rename calls made.
 
 ### Phase 1 — Per-engagement isolation substrate *(Base One, core)*
-- **Engagement as a first-class object:** `engagement` entity (id, client, scope,
-  window, status, operators). Everything (assets, tasks, findings, traffic, logs)
-  carries `engagement_id`.
-- **One pod per engagement** from a template: its own ARTEX process + **its own
-  Postgres** (not a shared global asset store). Strong blast-radius containment;
-  simplest correct isolation.
-- **Network namespace per pod** with a single egress route through the enforcing
-  gateway (Phase 2). Kill direct egress — the agent's shell must have no route to
-  the internet except via the gateway.
-- **Engagement lifecycle:** provision → active → wind-down (stop agents, seal
-  logs/evidence, snapshot DB) → archived. Secrets and DB destroyed on teardown.
-- **Decision required:** isolation model — see §4.A.
-- **Exit:** two engagements run concurrently with zero shared state and no route
-  out except the (still-permissive, until Phase 2) gateway.
+**Deploy target (decided): Docker Compose on a VM/box.** Delivered in
+[`deploy/engagements/`](../../deploy/engagements/) — a per-engagement compose
+template, the `engagementctl` lifecycle tool, and a README.
+
+- [x] **Engagement = its own Compose project.** The project name
+  `artex-eng-<name>` namespaces the network, the Postgres volume, and the
+  containers. **Key simplification:** because each engagement gets its own
+  Postgres (its own ARTEX process + DB), the engagement boundary *is* the
+  pod/DB — we do **not** thread an `engagement_id` column through ARTEX's
+  schema. No shared global asset store across clients.
+- [x] **One pod per engagement** from the template: its own ARTEX instance +
+  its own Postgres + its own data dir + a per-engagement loopback port. Strong
+  blast-radius containment; simplest correct isolation.
+- [x] **Local image, no upstream pull.** `engagementctl build` compiles the
+  binary from source and builds `artex-harness:local`; engagements never pull
+  the third-party `ghcr.io` image.
+- [x] **Secrets stay local.** Random Postgres password + first-run setup token
+  generated per engagement under the gitignored `state/` dir (mode 600); LLM
+  keys read from the environment, never committed. Shared `skills/` mounted
+  read-only so one engagement can't tamper with another's playbooks.
+- [x] **Engagement lifecycle:** `up` (provision) → active → `seal` (stop +
+  snapshot data/metadata with a SHA-256 manifest) → `down`/`rm --purge`.
+- [ ] **Network namespace + single egress route** through the enforcing gateway
+  — deferred to **Phase 2b**. Today each engagement has its own bridge network
+  (engagements isolated *from each other*), but the agent still has a route to
+  the internet. This is the 2a known gap; it is why 2a is lab-only.
+- **Exit:** ✅ two engagements run concurrently with zero shared state (separate
+  networks, DBs, volumes, ports). Egress confinement is Phase 2b.
 
 ### Phase 2 — Scope enforcement *(Base One, split into 2a then 2b)*
 

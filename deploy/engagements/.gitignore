@@ -1,0 +1,3 @@
+# Per-engagement state: secrets, databases, data dirs, sealed evidence bundles.
+# Never commit any of this.
+state/

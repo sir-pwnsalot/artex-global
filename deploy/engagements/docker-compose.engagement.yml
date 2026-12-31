@@ -1,0 +1,98 @@
+# Per-engagement ARTEX stack  (Phase 1 — per-engagement isolation substrate).
+#
+# Each engagement runs as its OWN Docker Compose project: its own network, its
+# own PostgreSQL + data volume, its own ARTEX instance. Engagements cannot see
+# each other's containers, networks, databases or evidence. This is the
+# pod-per-engagement boundary for the "Docker Compose on a VM/box" deploy target.
+#
+# Do NOT run this file directly. Drive it through ./engagementctl, which
+# generates the per-engagement secrets and env-file, picks a free host port,
+# and derives the compose project name:
+#
+#   ./engagementctl build               # build the local image once
+#   ./engagementctl up   acme-q1        # provision + start an engagement
+#   ./engagementctl ls                  # list engagements
+#   ./engagementctl seal acme-q1        # stop + snapshot evidence
+#   ./engagementctl down acme-q1        # stop (keeps data + db volume)
+#
+# SCOPE ENFORCEMENT — read before pointing this at any target:
+#   Phase 2a is PROXY-ONLY and LAB-ONLY. Agent egress is *recorded* by ARTEX's
+#   in-process MITM proxy, but it is NOT yet *forced* through that proxy at the
+#   network layer — an agent could still open a raw socket straight to the
+#   internet. Per docs/harness/ROADMAP.md this stack may be pointed only at
+#   targets you own, until Phase 2b (force-all-egress firewall) and Phase 3 land.
+
+# Project name = the isolation boundary. engagementctl sets ${ENGAGEMENT}.
+name: artex-eng-${ENGAGEMENT:?set by engagementctl}
+
+# One bridge network per engagement. Compose already isolates each project's
+# default network; naming it per engagement makes the boundary explicit and
+# keeps `docker network ls` readable.
+networks:
+  engagement:
+    name: artex-eng-${ENGAGEMENT}-net
+    driver: bridge
+
+# Named volume for Postgres data. Scoped to this project, so it materialises as
+# artex-eng-<name>_pgdata and never shares bytes with another engagement.
+volumes:
+  pgdata:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: artex-eng-${ENGAGEMENT}-postgres
+    networks: [engagement]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-artex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?engagementctl must set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-artex}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  artex:
+    # Locally built image — we do NOT pull the upstream third-party registry
+    # image. Build it with `./engagementctl build` (tag: artex-harness:local).
+    image: ${ARTEX_IMAGE:-artex-harness:local}
+    container_name: artex-eng-${ENGAGEMENT}-artex
+    networks: [engagement]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
+      ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
+      ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      # First-run admin bootstrap. engagementctl generates a random setup token
+      # (printed to the engagement log) unless you pass an admin password.
+      ARTEX_SETUP_TOKEN: ${ARTEX_SETUP_TOKEN:-}
+      ARTEX_ADMIN_PASSWORD: ${ARTEX_ADMIN_PASSWORD:-}
+      ARTEX_CORS_ORIGINS: ${ARTEX_CORS_ORIGINS:-}
+      # English-only harness build; server console logs follow this value.
+      ARTEX_LANG: ${ARTEX_LANG:-en}
+      # Informational only (visible via `docker inspect`); the binary does not
+      # read it yet. Lets ops tie a container back to its engagement.
+      ARTEX_ENGAGEMENT: ${ENGAGEMENT}
+    ports:
+      # UI/API published on the host loopback only, on a per-engagement port.
+      # The MITM proxy (8788) is intentionally NOT published — it is internal to
+      # the container and must never be reachable from the host network.
+      - "127.0.0.1:${ARTEX_PORT:?engagementctl must set ARTEX_PORT}:8787"
+    volumes:
+      # Per-engagement data dir (jwt.key, SQLite traffic index, evidence). An
+      # absolute host path set by engagementctl, so `seal` can snapshot it.
+      - ${ENGAGEMENT_DATA_DIR:?engagementctl must set ENGAGEMENT_DATA_DIR}:/app/data
+      # Shared skills tree, mounted read-only so an engagement cannot tamper
+      # with the playbooks another engagement will run.
+      - ${ARTEX_SKILLS_DIR:-../../skills}:/app/skills:ro
+    restart: unless-stopped

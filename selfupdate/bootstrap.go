@@ -48,6 +48,12 @@ type State struct {
 //	② 只剩标记文件          → 说明刚换装完，累计一次尝试；连续失败够多次则回滚
 //	③ 什么都没有            → 正常启动
 func Bootstrap() (Action, State) {
+	// Self-update is hard-disabled in this fork (see selfupdate.Enabled). Returning
+	// here before touching any staged file also means a binary someone dropped at
+	// p.New can never be swapped in — the local-swap vector is closed too.
+	if !Enabled {
+		return Continue, State{}
+	}
 	if os.Getenv(smokeEnv) != "" {
 		return Continue, State{}
 	}

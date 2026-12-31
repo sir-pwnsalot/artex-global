@@ -31,6 +31,10 @@ const (
 	updateErrAlreadyLatestFmt   = "이미 최신 버전입니다 (%s)"
 	updateErrInProgress         = "이미 업데이트가 진행 중입니다"
 	updateErrRollbackInProgress = "업데이트가 진행 중이어서 롤백할 수 없습니다"
+	// updateMsgSelfUpdateDisabled is returned when self-update is hard-disabled
+	// in this fork (selfupdate.Enabled == false). English because this build
+	// defaults to English and the path is terminal (no network, no action).
+	updateMsgSelfUpdateDisabled = "Self-update is disabled in this build."
 )
 
 // restartCh 在升级就绪或回滚完成后关闭，main 收到后以 ExitRestart 退出。
@@ -226,6 +230,15 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if selfupdate.InDocker() {
 		mode = "docker"
 	}
+	if !selfupdate.Enabled {
+		// Report state without touching the network: no GitHub query, no update.
+		writeJSON(w, 200, map[string]any{
+			"current": current, "mode": mode, "os": runtime.GOOS, "arch": runtime.GOARCH,
+			"enabled": false, "comparable": false, "has_update": false, "has_backup": false,
+			"reason": updateMsgSelfUpdateDisabled,
+		})
+		return
+	}
 	boot := bootUpdateState()
 	out := map[string]any{
 		"current":     current,
@@ -281,6 +294,10 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 // 立刻返回 202，实际工作在后台 goroutine 上跑：整包下载可能要几分钟，
 // 挂在请求上会被反代超时掐断。进度走 /api/update/stream。
 func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
+	if !selfupdate.Enabled {
+		writeErr(w, 403, updateMsgSelfUpdateDisabled)
+		return
+	}
 	current := BuildVersion
 
 	// 走缓存：确保装上的就是用户在界面上看到并确认的那个版本。
@@ -326,6 +343,10 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 
 // updateRollback 主动退回上一版本（换装前备份的 artex.old）。
 func (s *Server) updateRollback(w http.ResponseWriter, r *http.Request) {
+	if !selfupdate.Enabled {
+		writeErr(w, 403, updateMsgSelfUpdateDisabled)
+		return
+	}
 	if _, running := updHub.snapshot(); running {
 		writeErr(w, 409, updateErrRollbackInProgress)
 		return

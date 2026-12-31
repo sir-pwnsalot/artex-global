@@ -92,16 +92,24 @@ Each phase is independently shippable and leaves the system working. Phases 1–
 are "Base One" — the safety substrate. 4–7 are capability.
 
 ### Phase 0 — Fork hygiene & re-baseline *(enabling)*
-- Clean fork: decide module path (`github.com/Autumn-27/artex` today), repo, image
-  registry; cut ties to upstream self-update (point or disable).
-- Strip what we won't use (notification channels we don't need, i18n locales we
-  don't want to maintain, demo/mock data).
-- Translate agent prompts (`agent/promptcatalog.go`, `planner.go`, `worker.go`,
-  `pentest`) to English or a maintained bilingual form so the team can tune them.
-- CI that runs the Postgres-backed tests (236 currently skip here without a DB),
-  web tests, and detection tests. Gate merges on green.
-- **Exit:** builds reproducibly, tests run with a DB, prompts readable, no
-  phone-home.
+- [x] **Cut upstream self-update** — hard-disabled via compile-time
+  `selfupdate.Enabled = false`: `Bootstrap()` is a no-op (also closes the planted-
+  `artex.new` local-swap vector) and `/api/update/*` refuse without touching the
+  network. Machinery + unit tests left in place for a future self-hosted pipeline.
+- [ ] Module path / repo / image registry (`github.com/Autumn-27/artex` today) —
+  rename is high-churn (~392 files) and cosmetic; **decide whether it's worth it.**
+- [ ] Strip what we won't use (notification channels, i18n locales, demo/mock data,
+  ScopeSentry) — **needs a keep/delete decision; destructive.**
+- [ ] **Do NOT translate the live agent prompts.** Upstream keeps the reasoning
+  body in Chinese on purpose — behavior was benchmarked in that language and
+  translating causes measured quality drift (README "Preserve performance"). Output
+  is already localized. Instead produce **English reference translations** (docs /
+  side-by-side comments) so the team can read the prompts without changing what the
+  model sees.
+- [ ] CI that runs the Postgres-backed tests (236 skip without a DB), web + detection
+  tests — **deferred per your call (tests setup later).**
+- **Exit:** builds reproducibly, no phone-home, prompts readable (reference), the
+  keep/delete and module-rename calls made.
 
 ### Phase 1 — Per-engagement isolation substrate *(Base One, core)*
 - **Engagement as a first-class object:** `engagement` entity (id, client, scope,

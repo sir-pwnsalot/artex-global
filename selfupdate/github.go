@@ -18,6 +18,24 @@ import (
 // 的镜像源一致；这里改为指向它。
 const Repo = "jiwoochris/artex-global"
 
+// Enabled reports whether this build performs self-update at all.
+//
+// HARD-DISABLED in the engagement-harness fork. Rationale: self-update is a
+// remote-binary-replacement channel. Upstream it pointed at a third party's
+// GitHub releases (Repo above, which is NOT this fork's repo), so leaving it on
+// would let an unrelated project's binaries overwrite the one we run. For a
+// pentest harness that holds client scope and credentials, that is an
+// unacceptable supply-chain and RCE surface.
+//
+// This is a compile-time constant, not a setting, so it cannot be toggled at
+// runtime by anyone who can reach the config. When it is false:
+//   - Bootstrap() is a no-op (it will not swap in a staged artex.new, which also
+//     closes the "attacker drops a binary in the data dir" local-swap vector), and
+//   - the /api/update/* endpoints refuse without touching the network.
+// The fetch/stage/rollback machinery is left in place (and still unit-tested) so
+// a future, self-hosted release pipeline can re-enable it deliberately.
+const Enabled = false
+
 // latestURL 是 GitHub 的"最新正式版"接口。它会自动跳过 prerelease 和 draft。
 const latestURL = "https://api.github.com/repos/" + Repo + "/releases/latest"
 

@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/selfupdate"
 )
 
 // F3b(update.go): 셀프 업데이트 엔드포인트의 사용자 노출 문구가 한국어인지 지키는 회귀 테스트.
@@ -71,6 +73,11 @@ func TestUpdateProgressMessagesLocalized(t *testing.T) {
 
 // updateRollback 의 "진행 중이라 롤백 불가" 409 응답이 한국어인지 DB 없이 실제 HTTP 로 확인한다.
 func TestUpdateRollbackInProgressLocalized(t *testing.T) {
+	if !selfupdate.Enabled {
+		// Self-update is hard-disabled in this build, so updateRollback refuses
+		// before reaching the in-progress check this test exercises.
+		t.Skip("self-update disabled in this build")
+	}
 	updHub.mu.Lock()
 	prev := updHub.running
 	updHub.running = true

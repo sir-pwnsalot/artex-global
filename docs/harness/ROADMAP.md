@@ -151,13 +151,21 @@ Split by decision: validate the scope logic cheaply now, harden it into a real
 boundary before it ever faces a non-owned target.
 
 **Phase 2a — Proxy-only scope, lab validation *(now)***
-- **Scope proxy as the single decision point:** operator defines scope once; the
-  proxy accepts only in-scope destinations, deny wins over allow, empty allowlist ⇒
-  nothing reachable. Route the agent's HTTP(S) through it (capture on).
-- **In-process command gate** (replace today's string-regex gate): parse Bash /
-  shell_* target args → resolve → check scope. Advisory layer, useful for logging
-  intent even where the proxy can't see the traffic.
-- **Asset-insert / intent gate** keeps working, reading the same scope.
+- [x] **Scope proxy as the single decision point.** New `scope` package: a pure
+  host→decision evaluator (deny rules win → in-scope allow → default-deny),
+  enforced in the proxy's `Request` hook (out-of-scope ⇒ synthetic 403, target
+  never dialed, attempt recorded). Scope is **instance-level** (one ARTEX
+  instance = one engagement), operator-set via settings
+  (`engagement_scope` + `engagement_scope_enforce`), hot-reloaded live
+  (`Manager.ReloadScope` → `Traffic.SetScope`), enforced from boot. Empty
+  allowlist while enforcing ⇒ nothing reachable.
+- [ ] **In-process command gate** (replace today's string-regex gate): parse
+  Bash / shell_* target args → resolve → check the same scope. Advisory layer in
+  2a (logs intent for non-HTTP tooling the proxy can't see; real block is 2b).
+  *Pending — the lowest-value 2a item.*
+- [ ] **Scope settings UI control** — web work, deferred with the web toolchain;
+  the scope is configurable via the settings API today.
+- **Asset-insert / intent gate** keeps working, reading the same deny rules.
 - **Known, accepted gap:** no firewall yet, so a root shell *can* bypass the proxy
   with a raw socket / nmap / non-HTTP protocol. **This is why 2a is lab-only.**
 - **Exit (2a):** on owned local targets (Juice Shop / DVWA / local ranges), the

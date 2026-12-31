@@ -3399,6 +3399,7 @@ func (s *Server) settingsPayload() map[string]any {
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // 关闭时也回显一个合理默认值给 UI
 	}
+	scopeText, _, _ := s.m.pg.GetSetting(settingEngagementScope)
 	// 사용자 대면 출력 언어: 런타임 설정값 > config.Language() 기본값(ARTEX_LANG·설정 파일·한국어).
 	outputLang := s.outputLanguage()
 	return map[string]any{
@@ -3431,6 +3432,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
 		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
 		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
+		// Engagement scope (Phase 2a). engagement_scope is the raw allowlist text
+		// (one entry per line: domain / IP / CIDR); engagement_scope_enforce turns
+		// proxy default-deny on. Enforcing with an empty allowlist blocks all.
+		"engagement_scope":         scopeText,
+		"engagement_scope_enforce": s.m.pg.GetBool(settingEngagementScopeEnforce, false),
 	}
 }
 
@@ -3506,6 +3512,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 사용자 대면 출력 언어(en/ko/zh/es/ja). 에이전트 훅이 매 턴 읽으므로 즉시 적용되고
 		// 에이전트를 다시 생성할 필요가 없다. null=변경 안 함.
 		OutputLanguage *string `json:"output_language"`
+		// Engagement scope (Phase 2a). EngagementScope is the allowlist text (one
+		// entry per line: domain / IP / CIDR); null=don't change, ""=clear.
+		// EngagementScopeEnforce toggles proxy default-deny. Both apply live via
+		// ReloadScope — no agent rebuild.
+		EngagementScope        *string `json:"engagement_scope"`
+		EngagementScopeEnforce *bool   `json:"engagement_scope_enforce"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -3543,6 +3555,30 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.outputLang.Store(lang)
+	}
+	// Engagement scope (Phase 2a): store + rebuild the proxy's scope live. Reject
+	// unclassifiable allowlist lines so a typo can't silently change the scope.
+	scopeChanged := false
+	if req.EngagementScope != nil {
+		if _, invalid := parseEngagementScope(*req.EngagementScope); len(invalid) > 0 {
+			writeErr(w, 400, "invalid engagement scope entries (want domain / IP / CIDR, one per line): "+strings.Join(invalid, ", "))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingEngagementScope, *req.EngagementScope); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		scopeChanged = true
+	}
+	if req.EngagementScopeEnforce != nil {
+		if err := s.m.pg.SetBool(settingEngagementScopeEnforce, *req.EngagementScopeEnforce); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		scopeChanged = true
+	}
+	if scopeChanged {
+		s.m.ReloadScope()
 	}
 	// 推送全局项:投递引擎每轮重新读取,所以即时生效、无需重启。
 	if req.NotifyEnabled != nil {

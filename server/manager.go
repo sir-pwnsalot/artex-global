@@ -279,6 +279,12 @@ const (
 	// 비어 있으면 config.Language()(ARTEX_LANG·설정 파일·기본값 한국어)로 떨어진다. 에이전트
 	// 출력 언어(langDirective)와 백엔드 메시지 카탈로그가 모두 이 값을 따른다.
 	settingOutputLanguage = "output_language"
+	// settingEngagementScope holds the instance engagement allowlist (one entry
+	// per line: domain / IP / CIDR; blank lines and # comments ignored).
+	// settingEngagementScopeEnforce toggles proxy enforcement (Phase 2a). When
+	// enforcement is on with an empty allowlist, nothing is reachable — by design.
+	settingEngagementScope        = "engagement_scope"
+	settingEngagementScopeEnforce = "engagement_scope_enforce"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
@@ -454,6 +460,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			log.Printf("[proxy] ignoring invalid global proxy %q: %v", m.globalProxy, err)
 		}
 	}
+	// Engagement scope (Phase 2a): build the proxy's scope decision from stored
+	// settings + deny rules so enforcement is live from boot, not only after an
+	// operator edits it.
+	m.ReloadScope()
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
